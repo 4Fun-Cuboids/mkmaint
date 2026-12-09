@@ -1,0 +1,12 @@
+name: MkMaint
+version: '${version}'
+main: com.mkmaint.MkMaintPlugin
+api-version: '26.3'
+description: Planowany restart serwera z odliczaniem, gdy serwer jest pusty.
+libraries:
+  - org.jetbrains.kotlin:kotlin-stdlib:${kotlinVersion}
+
+permissions:
+  mkmaint.admin:
+    description: Pozwala planować, odwoływać i sprawdzać restart serwera (/mkmaint).
+    default: op

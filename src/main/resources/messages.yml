@@ -1,0 +1,18 @@
+prefix: "<gold>Restart</gold> <dark_gray>|</dark_gray> "
+
+scheduled: "<prefix><green>Zaplanowano restart na <white><time></white>. Gdy serwer będzie pusty, ruszy 15-minutowe odliczanie.</green>"
+invalid-time: "<prefix><red>Nieprawidłowy czas. Podaj godzinę, np. <white>04:00</white>, lub opóźnienie, np. <white>30m</white> albo <white>1h30m</white>.</red>"
+cancelled: "<prefix><green>Odwołano zaplanowany restart.</green>"
+nothing-scheduled: "<prefix><gray>Nie zaplanowano restartu.</gray>"
+status-scheduled: "<prefix><gray>Restart zaplanowany na <white><time></white>.</gray>"
+status-waiting: "<prefix><gray>Restart czeka na pusty serwer <dark_gray>(zaplanowany na <time>)</dark_gray>.</gray>"
+status-countdown: "<prefix><gray>Trwa odliczanie, restart za <yellow><time></yellow>.</gray>"
+countdown: "<prefix><gray>Restart serwera za <yellow><time></yellow>.</gray>"
+countdown-paused: "<prefix><gray>Dołączył gracz <white><player></white>, więc restart poczeka, aż serwer znów będzie pusty.</gray>"
+
+help-header: "<prefix><gradient:#fbbf24:#f97316>MkMaint</gradient> <dark_gray>v<version></dark_gray>"
+help-divider: "<dark_gray><strikethrough>                                                </strikethrough></dark_gray>"
+help-footer: "<newline><gray><italic>Użyj kółka myszy, aby przewinąć czat.</italic></gray>"
+help-restart: " <hover:show_text:'<gray>Kliknij, aby wpisać komendę</gray><newline><dark_gray>Godzina (04:00) lub opóźnienie (30m, 1h30m)</dark_gray><newline><dark_gray>Wymaga uprawnienia mkmaint.admin</dark_gray>'><click:suggest_command:'/mkmaint restart '><gold>🔒</gold> <gold>/mkmaint restart <white>\\<czas></white></gold></click></hover> <dark_gray>–</dark_gray> <gray>zaplanuj restart</gray>"
+help-cancel: " <hover:show_text:'<gray>Kliknij, aby odwołać restart</gray><newline><dark_gray>Wymaga uprawnienia mkmaint.admin</dark_gray>'><click:run_command:'/mkmaint cancel'><gold>🔒</gold> <gold>/mkmaint cancel</gold></click></hover> <dark_gray>–</dark_gray> <gray>odwołaj zaplanowany restart</gray>"
+help-status: " <hover:show_text:'<gray>Kliknij, aby sprawdzić stan</gray><newline><dark_gray>Wymaga uprawnienia mkmaint.admin</dark_gray>'><click:run_command:'/mkmaint status'><gold>🔒</gold> <gold>/mkmaint status</gold></click></hover> <dark_gray>–</dark_gray> <gray>sprawdź, kiedy będzie restart</gray>"
