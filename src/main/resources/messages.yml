@@ -11,6 +11,7 @@ status-forced-countdown: "<prefix><gray>Wymuszony restart za <yellow><time></yel
 status-soft: "<prefix><gray>Miękki restart czeka na pusty serwer w godzinach <white><window></white><reason>.</gray>"
 status-soft-countdown: "<prefix><gray>Serwer jest pusty, miękki restart za <yellow><time></yellow><reason>.</gray>"
 countdown: "<prefix><gray>Restart serwera za <yellow><time></yellow><reason>.</gray>"
+restarting: "<prefix><gray>Restartuję serwer<reason>.</gray>"
 
 help-header: "<prefix><gradient:#fbbf24:#f97316>MkMaint</gradient> <dark_gray>v<version></dark_gray>"
 help-divider: "<dark_gray><strikethrough>                                                </strikethrough></dark_gray>"

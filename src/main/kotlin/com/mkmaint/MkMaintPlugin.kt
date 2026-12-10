@@ -25,6 +25,7 @@ import java.time.MonthDay
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.time.format.DateTimeParseException
+import java.util.function.Consumer
 import java.util.function.Supplier
 
 private val MINI_MESSAGE = MiniMessage.miniMessage()
@@ -234,7 +235,7 @@ class MkMaintPlugin : JavaPlugin() {
         val countdownRunning = forced != null && Duration.between(ZonedDateTime.now(), forced).seconds <= COUNTDOWN_SECONDS
         stopAll()
         if (countdownRunning) {
-            server.broadcast(renderMessage("cancelled"))
+            announce(renderMessage("cancelled"))
         } else {
             sendMessage(sender, "cancelled")
         }
@@ -309,7 +310,7 @@ class MkMaintPlugin : JavaPlugin() {
                 due = pendingAnnouncements.removeFirst()
             }
             if (due != null) {
-                server.broadcast(renderMessage("countdown", "time" to formatRemaining(due), "reason" to forcedReason))
+                announce(renderMessage("countdown", "time" to formatRemaining(due), "reason" to forcedReason))
             }
         }
 
@@ -332,6 +333,7 @@ class MkMaintPlugin : JavaPlugin() {
         val reason = if (softPending && emptySince != null) softReason else forcedReason
         stopAll()
         publicState = mapOf("state" to "restarting", "reason" to reason)
+        announce(renderMessage("restarting", "reason" to reason))
         server.dispatchCommand(server.consoleSender, "restart")
     }
 
@@ -345,6 +347,22 @@ class MkMaintPlugin : JavaPlugin() {
         softReason = null
         emptySince = null
         publishState()
+    }
+
+    /**
+     * Sends a line to everyone through dChat, which also passes it on to the Discord chat (via MkBridge).
+     * Without dChat it is a plain broadcast.
+     */
+    private fun announce(line: Component) {
+        @Suppress("UNCHECKED_CAST")
+        val dchat = server.servicesManager.getRegistrations(Consumer::class.java)
+            .firstOrNull { it.plugin.name.equals("dChat", ignoreCase = true) }
+            ?.provider as? Consumer<Any>
+        if (dchat != null) {
+            dchat.accept(line)
+        } else {
+            server.broadcast(line)
+        }
     }
 
     /** Shows whichever restart comes first: a running soft countdown, then the forced restart, then the soft wait. */

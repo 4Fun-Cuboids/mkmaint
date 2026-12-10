@@ -16,7 +16,7 @@ Both end with `/restart` (Paper uses `restart-script` from `spigot.yml`).
 - `/mkmaint soft [powód]` — plan a soft restart.
 - `/mkmaint cancel` — cancel planned restarts.
 - `/mkmaint status` — show planned restarts.
-The optional reason is shown in chat announcements, `/mkmaint status` and the MkBridge embed.
+The optional reason is shown in chat announcements, `/mkmaint status` and the MkBridge embed. With `dChat` installed, announcements go through it, so MkBridge also posts them to the Discord chat.
 
 - `mkmaint.admin` (`op`) — use all of the above.
 
