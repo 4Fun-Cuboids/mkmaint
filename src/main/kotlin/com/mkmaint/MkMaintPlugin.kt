@@ -12,38 +12,66 @@ import net.kyori.adventure.text.minimessage.tag.resolver.Placeholder
 import net.kyori.adventure.text.minimessage.tag.resolver.TagResolver
 import org.bukkit.command.CommandSender
 import org.bukkit.configuration.file.YamlConfiguration
-import org.bukkit.event.EventHandler
-import org.bukkit.event.EventPriority
-import org.bukkit.event.Listener
-import org.bukkit.event.player.PlayerJoinEvent
 import org.bukkit.plugin.ServicePriority
 import org.bukkit.plugin.java.JavaPlugin
 import org.bukkit.scheduler.BukkitTask
 import java.io.File
 import java.io.IOException
+import java.time.DateTimeException
 import java.time.Duration
+import java.time.LocalDateTime
 import java.time.LocalTime
+import java.time.MonthDay
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.time.format.DateTimeParseException
 import java.util.function.Supplier
 
 private val MINI_MESSAGE = MiniMessage.miniMessage()
-private val TIME_FORMAT = DateTimeFormatter.ofPattern("dd.MM HH:mm")
+private val DATE_TIME_FORMAT = DateTimeFormatter.ofPattern("dd.MM HH:mm")
+private val CLOCK_FORMAT = DateTimeFormatter.ofPattern("H:mm")
+private val WINDOW_FORMAT = DateTimeFormatter.ofPattern("HH:mm")
+private val DATE_PATTERN = Regex("""(\d{1,2})\.(\d{1,2})\s+(\d{1,2}:\d{2})""")
 private val DELAY_PATTERN = Regex("""(?:(\d{1,3})h)?(?:(\d{1,4})m)?""")
 
 const val COUNTDOWN_SECONDS = 15 * 60
-val ANNOUNCE_AT_SECONDS = setOf(900, 600, 300, 180, 120, 60, 30, 10, 5, 4, 3, 2, 1)
+const val SOFT_EMPTY_SECONDS = 15 * 60L
+val ANNOUNCE_AT_SECONDS = listOf(900, 600, 300, 180, 120, 60, 30, 10, 5, 4, 3, 2, 1)
 
-/** Accepts a clock time (`04:00`, next occurrence) or a delay (`30m`, `2h`, `1h30m`). */
+/** Hours in which a soft restart may run; wraps past midnight when [start] is after [end]. */
+data class RestartWindow(val start: LocalTime, val end: LocalTime) {
+    operator fun contains(time: LocalTime): Boolean = when {
+        start == end -> true
+        start < end -> time >= start && time < end
+        else -> time >= start || time < end
+    }
+
+    override fun toString(): String = "${start.format(WINDOW_FORMAT)}–${end.format(WINDOW_FORMAT)}"
+
+    companion object {
+        val DEFAULT = RestartWindow(LocalTime.of(2, 0), LocalTime.of(6, 0))
+    }
+}
+
+/**
+ * Accepts a date with time (`24.12 04:00`), a clock time (`04:00`) or a delay (`30m`, `2h`, `1h30m`).
+ * Dates and clock times mean their next occurrence.
+ */
 internal fun parseRestartTime(input: String, now: ZonedDateTime): ZonedDateTime? {
     val text = input.trim().lowercase()
-    if (':' in text) {
-        val time = try {
-            LocalTime.parse(text, DateTimeFormatter.ofPattern("H:mm"))
-        } catch (_: DateTimeParseException) {
+    DATE_PATTERN.matchEntire(text)?.let { match ->
+        val (day, month, clock) = match.destructured
+        val time = parseClock(clock) ?: return null
+        val monthDay = try {
+            MonthDay.of(month.toInt(), day.toInt())
+        } catch (_: DateTimeException) {
             return null
         }
+        val thisYear = LocalDateTime.of(monthDay.atYear(now.year), time).atZone(now.zone)
+        return if (thisYear.isAfter(now)) thisYear else thisYear.plusYears(1)
+    }
+    if (':' in text) {
+        val time = parseClock(text) ?: return null
         val today = now.with(time).withSecond(0).withNano(0)
         return if (today.isAfter(now)) today else today.plusDays(1)
     }
@@ -54,16 +82,29 @@ internal fun parseRestartTime(input: String, now: ZonedDateTime): ZonedDateTime?
     return now.plus(delay)
 }
 
+internal fun parseClock(text: String): LocalTime? = try {
+    LocalTime.parse(text.trim(), CLOCK_FORMAT)
+} catch (_: DateTimeParseException) {
+    null
+}
+
 internal fun formatRemaining(seconds: Int): String =
     if (seconds >= 60) "${seconds / 60} min" else "$seconds s"
 
-class MkMaintPlugin : JavaPlugin(), Listener {
+class MkMaintPlugin : JavaPlugin() {
 
     private lateinit var messages: YamlConfiguration
+    private var softWindow = RestartWindow.DEFAULT
 
-    private var restartAt: ZonedDateTime? = null
-    /** Seconds left while the final countdown runs; null while waiting for the due time or an empty server. */
-    private var countdownLeft: Int? = null
+    /** Forced restart: runs at this time whatever happens, after a chat countdown. */
+    private var forcedAt: ZonedDateTime? = null
+    /** Countdown thresholds not announced yet for the forced restart, largest first. */
+    private var pendingAnnouncements = ArrayDeque<Int>()
+
+    /** Soft restart: runs inside [softWindow] once the server has been empty there for [SOFT_EMPTY_SECONDS]. */
+    private var softPending = false
+    private var emptySince: ZonedDateTime? = null
+
     private var tickTask: BukkitTask? = null
 
     /** Read by other plugins from any thread, so it is replaced whole on every change. */
@@ -71,22 +112,26 @@ class MkMaintPlugin : JavaPlugin(), Listener {
     private var publicState: Map<String, Any?> = emptyMap()
 
     override fun onEnable() {
+        loadSettings()
         loadMessages()
-        server.pluginManager.registerEvents(this, this)
-        // Lets other plugins (e.g. MkBridge) show the restart state: "state" is scheduled, waiting, countdown or
-        // restarting; "time" is the planned time (or the countdown end) as an Instant. Empty when nothing is planned.
+        // Lets other plugins (e.g. MkBridge) show the restart state: "state" is scheduled, countdown, soft or
+        // restarting; "time" is the planned time or the countdown end (Instant); "window" is the soft restart hours.
+        // Empty when nothing is planned.
         server.servicesManager.register(Supplier::class.java, Supplier { publicState }, this, ServicePriority.Normal)
         lifecycleManager.registerEventHandler(LifecycleEvents.COMMANDS) { event ->
             registerCommands(event.registrar())
         }
     }
 
-    @EventHandler(priority = EventPriority.MONITOR)
-    fun onPlayerJoin(event: PlayerJoinEvent) {
-        if (countdownLeft == null) return
-        countdownLeft = null
-        publishState()
-        server.broadcast(renderMessage("countdown-paused", "player" to event.player.name))
+    private fun loadSettings() {
+        saveDefaultConfig()
+        val start = parseClock(config.getString("soft-restart.window-start") ?: "")
+        val end = parseClock(config.getString("soft-restart.window-end") ?: "")
+        if (start == null || end == null) {
+            logger.warning("Nieprawidłowe soft-restart.window-start/window-end (oczekiwano HH:mm), używam $softWindow.")
+            return
+        }
+        softWindow = RestartWindow(start, end)
     }
 
     private fun loadMessages() {
@@ -113,15 +158,16 @@ class MkMaintPlugin : JavaPlugin(), Listener {
                 .executes(::handleHelp)
                 .then(Commands.literal("help").executes(::handleHelp))
                 .then(
-                    Commands.literal("restart").then(
+                    Commands.literal("force").then(
                         Commands.argument("time", StringArgumentType.greedyString())
                             .suggests { _, builder ->
                                 listOf("04:00", "30m", "1h").filter { it.startsWith(builder.remaining) }.forEach(builder::suggest)
                                 builder.buildFuture()
                             }
-                            .executes(::handleSchedule)
+                            .executes(::handleForce)
                     )
                 )
+                .then(Commands.literal("soft").executes(::handleSoft))
                 .then(Commands.literal("cancel").executes(::handleCancel))
                 .then(Commands.literal("status").executes(::handleStatus))
                 .build(),
@@ -130,32 +176,41 @@ class MkMaintPlugin : JavaPlugin(), Listener {
         )
     }
 
-    private fun handleSchedule(context: CommandContext<CommandSourceStack>): Int {
+    private fun handleForce(context: CommandContext<CommandSourceStack>): Int {
         val sender = context.source.sender
-        val at = parseRestartTime(StringArgumentType.getString(context, "time"), ZonedDateTime.now())
+        val now = ZonedDateTime.now()
+        val at = parseRestartTime(StringArgumentType.getString(context, "time"), now)
         if (at == null) {
             sendMessage(sender, "invalid-time")
             return Command.SINGLE_SUCCESS
         }
-        restartAt = at
-        countdownLeft = null
-        publishState()
-        if (tickTask == null) {
-            tickTask = server.scheduler.runTaskTimer(this, Runnable { tick() }, 20L, 20L)
-        }
-        sendMessage(sender, "scheduled", "time" to at.format(TIME_FORMAT))
+        forcedAt = at
+        val secondsLeft = Duration.between(now, at).seconds
+        // Skip thresholds already passed, so a restart planned 5 minutes ahead does not announce "15 min".
+        pendingAnnouncements = ArrayDeque(ANNOUNCE_AT_SECONDS.filter { it <= secondsLeft })
+        startTicking()
+        sendMessage(sender, "forced-scheduled", "time" to at.format(DATE_TIME_FORMAT))
+        return Command.SINGLE_SUCCESS
+    }
+
+    private fun handleSoft(context: CommandContext<CommandSourceStack>): Int {
+        softPending = true
+        emptySince = null
+        startTicking()
+        sendMessage(context.source.sender, "soft-scheduled", "window" to softWindow.toString())
         return Command.SINGLE_SUCCESS
     }
 
     private fun handleCancel(context: CommandContext<CommandSourceStack>): Int {
         val sender = context.source.sender
-        if (restartAt == null) {
+        if (forcedAt == null && !softPending) {
             sendMessage(sender, "nothing-scheduled")
             return Command.SINGLE_SUCCESS
         }
-        val wasCountingDown = countdownLeft != null
-        stopSchedule()
-        if (wasCountingDown) {
+        val forced = forcedAt
+        val countdownRunning = forced != null && Duration.between(ZonedDateTime.now(), forced).seconds <= COUNTDOWN_SECONDS
+        stopAll()
+        if (countdownRunning) {
             server.broadcast(renderMessage("cancelled"))
         } else {
             sendMessage(sender, "cancelled")
@@ -165,66 +220,110 @@ class MkMaintPlugin : JavaPlugin(), Listener {
 
     private fun handleStatus(context: CommandContext<CommandSourceStack>): Int {
         val sender = context.source.sender
-        val at = restartAt
-        val left = countdownLeft
-        when {
-            at == null -> sendMessage(sender, "nothing-scheduled")
-            left != null -> sendMessage(sender, "status-countdown", "time" to formatRemaining(left))
-            at.isAfter(ZonedDateTime.now()) -> sendMessage(sender, "status-scheduled", "time" to at.format(TIME_FORMAT))
-            else -> sendMessage(sender, "status-waiting", "time" to at.format(TIME_FORMAT))
+        val now = ZonedDateTime.now()
+        val forced = forcedAt
+        if (forced == null && !softPending) {
+            sendMessage(sender, "nothing-scheduled")
+        }
+        if (forced != null) {
+            val secondsLeft = Duration.between(now, forced).seconds.toInt()
+            if (secondsLeft <= COUNTDOWN_SECONDS) {
+                sendMessage(sender, "status-forced-countdown", "time" to formatRemaining(secondsLeft.coerceAtLeast(0)))
+            } else {
+                sendMessage(sender, "status-forced", "time" to forced.format(DATE_TIME_FORMAT))
+            }
+        }
+        if (softPending) {
+            val since = emptySince
+            if (since != null) {
+                val secondsLeft = SOFT_EMPTY_SECONDS - Duration.between(since, now).seconds
+                sendMessage(sender, "status-soft-countdown", "time" to formatRemaining(secondsLeft.toInt().coerceAtLeast(0)))
+            } else {
+                sendMessage(sender, "status-soft", "window" to softWindow.toString())
+            }
         }
         return Command.SINGLE_SUCCESS
     }
 
     private fun handleHelp(context: CommandContext<CommandSourceStack>): Int {
         val sender = context.source.sender
-        for (key in listOf("help-header", "help-divider", "help-restart", "help-cancel", "help-status", "help-footer")) {
-            sendMessage(sender, key, "version" to pluginMeta.version)
+        for (key in listOf("help-header", "help-divider", "help-force", "help-soft", "help-cancel", "help-status", "help-footer")) {
+            sendMessage(sender, key, "version" to pluginMeta.version, "window" to softWindow.toString())
         }
         return Command.SINGLE_SUCCESS
     }
 
-    private fun tick() {
-        val at = restartAt ?: return
-        val left = countdownLeft ?: run {
-            if (ZonedDateTime.now().isBefore(at)) return
-            if (server.onlinePlayers.isNotEmpty()) {
-                if (publicState["state"] != "waiting") publishState()
-                return
-            }
-            countdownLeft = COUNTDOWN_SECONDS
-            publishState()
-            COUNTDOWN_SECONDS
+    private fun startTicking() {
+        publishState()
+        if (tickTask == null) {
+            tickTask = server.scheduler.runTaskTimer(this, Runnable { tick() }, 20L, 20L)
         }
-        if (left <= 0) {
-            stopSchedule()
-            publicState = mapOf("state" to "restarting")
-            server.dispatchCommand(server.consoleSender, "restart")
-            return
-        }
-        if (left in ANNOUNCE_AT_SECONDS) {
-            server.broadcast(renderMessage("countdown", "time" to formatRemaining(left)))
-        }
-        countdownLeft = left - 1
     }
 
-    private fun stopSchedule() {
-        tickTask?.cancel()
-        tickTask = null
-        restartAt = null
-        countdownLeft = null
+    private fun tick() {
+        val now = ZonedDateTime.now()
+
+        val forced = forcedAt
+        if (forced != null) {
+            val secondsLeft = Duration.between(now, forced).seconds
+            if (secondsLeft <= 0) {
+                restart()
+                return
+            }
+            // A late tick can skip past several thresholds; announce only the latest one.
+            var due: Int? = null
+            while (pendingAnnouncements.isNotEmpty() && pendingAnnouncements.first() >= secondsLeft) {
+                due = pendingAnnouncements.removeFirst()
+            }
+            if (due != null) {
+                server.broadcast(renderMessage("countdown", "time" to formatRemaining(due)))
+            }
+        }
+
+        if (softPending) {
+            if (server.onlinePlayers.isNotEmpty() || now.toLocalTime() !in softWindow) {
+                emptySince = null
+            } else {
+                val since = emptySince ?: now.also { emptySince = it }
+                if (Duration.between(since, now).seconds >= SOFT_EMPTY_SECONDS) {
+                    restart()
+                    return
+                }
+            }
+        }
+
         publishState()
     }
 
+    private fun restart() {
+        stopAll()
+        publicState = mapOf("state" to "restarting")
+        server.dispatchCommand(server.consoleSender, "restart")
+    }
+
+    private fun stopAll() {
+        tickTask?.cancel()
+        tickTask = null
+        forcedAt = null
+        pendingAnnouncements = ArrayDeque()
+        softPending = false
+        emptySince = null
+        publishState()
+    }
+
+    /** Shows whichever restart comes first: a running soft countdown, then the forced restart, then the soft wait. */
     private fun publishState() {
-        val at = restartAt
-        val left = countdownLeft
         val now = ZonedDateTime.now()
+        val forced = forcedAt
+        val since = emptySince
         publicState = when {
-            at == null -> emptyMap()
-            left != null -> mapOf("state" to "countdown", "time" to now.plusSeconds(left.toLong()).toInstant())
-            at.isAfter(now) -> mapOf("state" to "scheduled", "time" to at.toInstant())
-            else -> mapOf("state" to "waiting", "time" to at.toInstant())
+            softPending && since != null ->
+                mapOf("state" to "countdown", "time" to since.plusSeconds(SOFT_EMPTY_SECONDS).toInstant())
+            forced != null && Duration.between(now, forced).seconds <= COUNTDOWN_SECONDS ->
+                mapOf("state" to "countdown", "time" to forced.toInstant())
+            forced != null -> mapOf("state" to "scheduled", "time" to forced.toInstant())
+            softPending -> mapOf("state" to "soft", "window" to softWindow.toString())
+            else -> emptyMap()
         }
     }
 

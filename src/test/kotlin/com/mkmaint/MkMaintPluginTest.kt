@@ -6,9 +6,11 @@ import net.kyori.adventure.text.minimessage.tag.resolver.TagResolver
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer
 import org.bukkit.configuration.file.YamlConfiguration
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import java.time.LocalTime
 import java.time.ZoneId
 import java.time.ZonedDateTime
 
@@ -24,6 +26,31 @@ class MkMaintPluginTest {
         assertEquals(now.plusDays(1).withMinute(30).withSecond(0), parseRestartTime("01:30", now))
         assertNull(parseRestartTime("25:00", now))
         assertNull(parseRestartTime("4:7", now))
+    }
+
+    @Test
+    fun dateMeansNextOccurrence() {
+        assertEquals(now.withDayOfMonth(24).withHour(4).withMinute(0).withSecond(0), parseRestartTime("24.12 04:00", now))
+        assertEquals(now.plusYears(1).withDayOfMonth(1).withHour(4).withMinute(0).withSecond(0), parseRestartTime("1.12 4:00", now))
+        assertNull(parseRestartTime("31.02 04:00", now))
+        assertNull(parseRestartTime("24.12", now))
+    }
+
+    @Test
+    fun softWindowMayWrapPastMidnight() {
+        val night = RestartWindow(LocalTime.of(2, 0), LocalTime.of(6, 0))
+        assertTrue(LocalTime.of(2, 0) in night)
+        assertTrue(LocalTime.of(5, 59) in night)
+        assertFalse(LocalTime.of(6, 0) in night)
+        assertFalse(LocalTime.of(1, 59) in night)
+
+        val wrapping = RestartWindow(LocalTime.of(23, 0), LocalTime.of(5, 0))
+        assertTrue(LocalTime.of(23, 30) in wrapping)
+        assertTrue(LocalTime.of(4, 0) in wrapping)
+        assertFalse(LocalTime.of(12, 0) in wrapping)
+
+        assertTrue(LocalTime.NOON in RestartWindow(LocalTime.MIDNIGHT, LocalTime.MIDNIGHT))
+        assertEquals("02:00–06:00", night.toString())
     }
 
     @Test
@@ -59,6 +86,6 @@ class MkMaintPluginTest {
 
         assertEquals("Restart | MkMaint v1.0.0", render("help-header", "version" to "1.0.0"))
         assertEquals("Restart | Restart serwera za 5 min.", render("countdown", "time" to "5 min"))
-        assertTrue(render("help-restart").contains("/mkmaint restart <czas>"))
+        assertTrue(render("help-force").contains("/mkmaint force <czas>"))
     }
 }

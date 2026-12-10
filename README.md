@@ -2,24 +2,31 @@
 
 > **Vibe warning:** This plugin was vibe-coded. I have not reviewed the code and take no responsibility for any bugs, data loss, or issues caused by running it. Use at your own risk.
 
-PaperMC 26.3 plugin for scheduled server restarts. Once the planned time has passed and the server is empty, a 15-minute countdown is announced in chat (15, 10, 5, 3, 2, 1 min, then 30, 10, 5…1 s) and `/restart` runs at the end (Paper uses `restart-script` from `spigot.yml`). If a player joins during the countdown, it stops and starts again once the server is empty.
+PaperMC 26.3 plugin for planned server restarts, in two kinds:
+
+- **Forced** — runs at the given time no matter who is online. The last 15 minutes are announced in chat (15, 10, 5, 3, 2, 1 min, then 30, 10, 5…1 s).
+- **Soft** — needs no time. Runs within the soft restart window (default 02:00–06:00) once the server has been empty there for 15 minutes; a join resets the wait.
+
+Both end with `/restart` (Paper uses `restart-script` from `spigot.yml`).
 
 ## Commands & Permissions
 
 - `/mkmaint` (`/mkmaint help`) — show interactive plugin help.
-- `/mkmaint restart <czas>` — plan a restart at a clock time (`04:00`, next occurrence) or after a delay (`30m`, `2h`, `1h30m`).
-- `/mkmaint cancel` — cancel the planned restart.
-- `/mkmaint status` — show when the restart will happen.
+- `/mkmaint force <czas>` — plan a forced restart at a date (`24.12 04:00`), a clock time (`04:00`, next occurrence) or after a delay (`30m`, `2h`, `1h30m`).
+- `/mkmaint soft` — plan a soft restart.
+- `/mkmaint cancel` — cancel planned restarts.
+- `/mkmaint status` — show planned restarts.
 - `mkmaint.admin` (`op`) — use all of the above.
 
-The plan is kept in memory only, so it is lost when the server stops.
+Plans are kept in memory only, so they are lost when the server stops.
 
 ## MkBridge
 
-MkMaint registers a `java.util.function.Supplier` service returning a map with `state` (`scheduled`, `waiting`, `countdown`, `restarting`) and `time` (`Instant`). MkBridge shows it in the Discord status embed.
+MkMaint registers a `java.util.function.Supplier` service returning a map with `state` (`scheduled`, `countdown`, `soft`, `restarting`), `time` (`Instant`, forced restart time or countdown end) and `window` (soft restart hours). MkBridge shows it in the Discord status embed.
 
 ## Configuration
 
+- `plugins/MkMaint/config.yml` — soft restart window (`soft-restart.window-start` / `window-end`, `HH:mm`, may wrap past midnight).
 - `plugins/MkMaint/messages.yml` — MiniMessage translations (Polish by default).
 
 ## Build & Dev Server
