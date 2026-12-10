@@ -12,17 +12,19 @@ Both end with `/restart` (Paper uses `restart-script` from `spigot.yml`).
 ## Commands & Permissions
 
 - `/mkmaint` (`/mkmaint help`) — show interactive plugin help.
-- `/mkmaint force <czas>` — plan a forced restart at a date (`24.12 04:00`), a clock time (`04:00`, next occurrence) or after a delay (`30m`, `2h`, `1h30m`).
-- `/mkmaint soft` — plan a soft restart.
+- `/mkmaint force <czas> [powód]` — plan a forced restart at a date (`24.12 04:00`), a clock time (`04:00`, next occurrence) or after a delay (`30m`, `2h`, `1h30m`).
+- `/mkmaint soft [powód]` — plan a soft restart.
 - `/mkmaint cancel` — cancel planned restarts.
 - `/mkmaint status` — show planned restarts.
+The optional reason is shown in chat announcements, `/mkmaint status` and the MkBridge embed.
+
 - `mkmaint.admin` (`op`) — use all of the above.
 
 Plans are kept in memory only, so they are lost when the server stops.
 
 ## MkBridge
 
-MkMaint registers a `java.util.function.Supplier` service returning a map with `state` (`scheduled`, `countdown`, `soft`, `restarting`), `time` (`Instant`, forced restart time or countdown end) and `window` (soft restart hours). MkBridge shows it in the Discord status embed.
+MkMaint registers a `java.util.function.Supplier` service returning a map with `state` (`scheduled`, `countdown`, `soft`, `restarting`), `time` (`Instant`, forced restart time or countdown end) `window` (soft restart hours) and `reason`. MkBridge shows it in the Discord status embed.
 
 ## Configuration
 

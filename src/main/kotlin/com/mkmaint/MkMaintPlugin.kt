@@ -82,6 +82,17 @@ internal fun parseRestartTime(input: String, now: ZonedDateTime): ZonedDateTime?
     return now.plus(delay)
 }
 
+/** Splits `<time> [reason]`, where the time may itself be two words (`24.12 04:00`). */
+internal fun parseForceArgs(input: String, now: ZonedDateTime): Pair<ZonedDateTime, String?>? {
+    val words = input.trim().split(Regex("""\s+"""))
+    for (timeWords in listOf(2, 1)) {
+        if (words.size < timeWords) continue
+        val at = parseRestartTime(words.take(timeWords).joinToString(" "), now) ?: continue
+        return at to words.drop(timeWords).joinToString(" ").ifBlank { null }
+    }
+    return null
+}
+
 internal fun parseClock(text: String): LocalTime? = try {
     LocalTime.parse(text.trim(), CLOCK_FORMAT)
 } catch (_: DateTimeParseException) {
@@ -98,11 +109,13 @@ class MkMaintPlugin : JavaPlugin() {
 
     /** Forced restart: runs at this time whatever happens, after a chat countdown. */
     private var forcedAt: ZonedDateTime? = null
+    private var forcedReason: String? = null
     /** Countdown thresholds not announced yet for the forced restart, largest first. */
     private var pendingAnnouncements = ArrayDeque<Int>()
 
     /** Soft restart: runs inside [softWindow] once the server has been empty there for [SOFT_EMPTY_SECONDS]. */
     private var softPending = false
+    private var softReason: String? = null
     private var emptySince: ZonedDateTime? = null
 
     private var tickTask: BukkitTask? = null
@@ -115,8 +128,8 @@ class MkMaintPlugin : JavaPlugin() {
         loadSettings()
         loadMessages()
         // Lets other plugins (e.g. MkBridge) show the restart state: "state" is scheduled, countdown, soft or
-        // restarting; "time" is the planned time or the countdown end (Instant); "window" is the soft restart hours.
-        // Empty when nothing is planned.
+        // restarting; "time" is the planned time or the countdown end (Instant); "window" is the soft restart hours;
+        // "reason" is the optional reason. Empty when nothing is planned.
         server.servicesManager.register(Supplier::class.java, Supplier { publicState }, this, ServicePriority.Normal)
         lifecycleManager.registerEventHandler(LifecycleEvents.COMMANDS) { event ->
             registerCommands(event.registrar())
@@ -159,7 +172,7 @@ class MkMaintPlugin : JavaPlugin() {
                 .then(Commands.literal("help").executes(::handleHelp))
                 .then(
                     Commands.literal("force").then(
-                        Commands.argument("time", StringArgumentType.greedyString())
+                        Commands.argument("time_reason", StringArgumentType.greedyString())
                             .suggests { _, builder ->
                                 listOf("04:00", "30m", "1h").filter { it.startsWith(builder.remaining) }.forEach(builder::suggest)
                                 builder.buildFuture()
@@ -167,7 +180,14 @@ class MkMaintPlugin : JavaPlugin() {
                             .executes(::handleForce)
                     )
                 )
-                .then(Commands.literal("soft").executes(::handleSoft))
+                .then(
+                    Commands.literal("soft")
+                        .executes { handleSoft(it, null) }
+                        .then(
+                            Commands.argument("reason", StringArgumentType.greedyString())
+                                .executes { handleSoft(it, StringArgumentType.getString(it, "reason")) }
+                        )
+                )
                 .then(Commands.literal("cancel").executes(::handleCancel))
                 .then(Commands.literal("status").executes(::handleStatus))
                 .build(),
@@ -179,25 +199,28 @@ class MkMaintPlugin : JavaPlugin() {
     private fun handleForce(context: CommandContext<CommandSourceStack>): Int {
         val sender = context.source.sender
         val now = ZonedDateTime.now()
-        val at = parseRestartTime(StringArgumentType.getString(context, "time"), now)
-        if (at == null) {
+        val parsed = parseForceArgs(StringArgumentType.getString(context, "time_reason"), now)
+        if (parsed == null) {
             sendMessage(sender, "invalid-time")
             return Command.SINGLE_SUCCESS
         }
+        val (at, reason) = parsed
         forcedAt = at
+        forcedReason = reason
         val secondsLeft = Duration.between(now, at).seconds
         // Skip thresholds already passed, so a restart planned 5 minutes ahead does not announce "15 min".
         pendingAnnouncements = ArrayDeque(ANNOUNCE_AT_SECONDS.filter { it <= secondsLeft })
         startTicking()
-        sendMessage(sender, "forced-scheduled", "time" to at.format(DATE_TIME_FORMAT))
+        sendMessage(sender, "forced-scheduled", "time" to at.format(DATE_TIME_FORMAT), "reason" to reason)
         return Command.SINGLE_SUCCESS
     }
 
-    private fun handleSoft(context: CommandContext<CommandSourceStack>): Int {
+    private fun handleSoft(context: CommandContext<CommandSourceStack>, reason: String?): Int {
         softPending = true
+        softReason = reason
         emptySince = null
         startTicking()
-        sendMessage(context.source.sender, "soft-scheduled", "window" to softWindow.toString())
+        sendMessage(context.source.sender, "soft-scheduled", "window" to softWindow.toString(), "reason" to reason)
         return Command.SINGLE_SUCCESS
     }
 
@@ -228,18 +251,28 @@ class MkMaintPlugin : JavaPlugin() {
         if (forced != null) {
             val secondsLeft = Duration.between(now, forced).seconds.toInt()
             if (secondsLeft <= COUNTDOWN_SECONDS) {
-                sendMessage(sender, "status-forced-countdown", "time" to formatRemaining(secondsLeft.coerceAtLeast(0)))
+                sendMessage(
+                    sender,
+                    "status-forced-countdown",
+                    "time" to formatRemaining(secondsLeft.coerceAtLeast(0)),
+                    "reason" to forcedReason,
+                )
             } else {
-                sendMessage(sender, "status-forced", "time" to forced.format(DATE_TIME_FORMAT))
+                sendMessage(sender, "status-forced", "time" to forced.format(DATE_TIME_FORMAT), "reason" to forcedReason)
             }
         }
         if (softPending) {
             val since = emptySince
             if (since != null) {
                 val secondsLeft = SOFT_EMPTY_SECONDS - Duration.between(since, now).seconds
-                sendMessage(sender, "status-soft-countdown", "time" to formatRemaining(secondsLeft.toInt().coerceAtLeast(0)))
+                sendMessage(
+                    sender,
+                    "status-soft-countdown",
+                    "time" to formatRemaining(secondsLeft.toInt().coerceAtLeast(0)),
+                    "reason" to softReason,
+                )
             } else {
-                sendMessage(sender, "status-soft", "window" to softWindow.toString())
+                sendMessage(sender, "status-soft", "window" to softWindow.toString(), "reason" to softReason)
             }
         }
         return Command.SINGLE_SUCCESS
@@ -276,7 +309,7 @@ class MkMaintPlugin : JavaPlugin() {
                 due = pendingAnnouncements.removeFirst()
             }
             if (due != null) {
-                server.broadcast(renderMessage("countdown", "time" to formatRemaining(due)))
+                server.broadcast(renderMessage("countdown", "time" to formatRemaining(due), "reason" to forcedReason))
             }
         }
 
@@ -296,8 +329,9 @@ class MkMaintPlugin : JavaPlugin() {
     }
 
     private fun restart() {
+        val reason = if (softPending && emptySince != null) softReason else forcedReason
         stopAll()
-        publicState = mapOf("state" to "restarting")
+        publicState = mapOf("state" to "restarting", "reason" to reason)
         server.dispatchCommand(server.consoleSender, "restart")
     }
 
@@ -305,8 +339,10 @@ class MkMaintPlugin : JavaPlugin() {
         tickTask?.cancel()
         tickTask = null
         forcedAt = null
+        forcedReason = null
         pendingAnnouncements = ArrayDeque()
         softPending = false
+        softReason = null
         emptySince = null
         publishState()
     }
@@ -317,27 +353,37 @@ class MkMaintPlugin : JavaPlugin() {
         val forced = forcedAt
         val since = emptySince
         publicState = when {
-            softPending && since != null ->
-                mapOf("state" to "countdown", "time" to since.plusSeconds(SOFT_EMPTY_SECONDS).toInstant())
+            softPending && since != null -> mapOf(
+                "state" to "countdown",
+                "time" to since.plusSeconds(SOFT_EMPTY_SECONDS).toInstant(),
+                "reason" to softReason,
+            )
             forced != null && Duration.between(now, forced).seconds <= COUNTDOWN_SECONDS ->
-                mapOf("state" to "countdown", "time" to forced.toInstant())
-            forced != null -> mapOf("state" to "scheduled", "time" to forced.toInstant())
-            softPending -> mapOf("state" to "soft", "window" to softWindow.toString())
+                mapOf("state" to "countdown", "time" to forced.toInstant(), "reason" to forcedReason)
+            forced != null -> mapOf("state" to "scheduled", "time" to forced.toInstant(), "reason" to forcedReason)
+            softPending -> mapOf("state" to "soft", "window" to softWindow.toString(), "reason" to softReason)
             else -> emptyMap()
         }
     }
 
-    internal fun renderMessage(key: String, vararg placeholders: Pair<String, String>): Component {
+    /** A `reason` placeholder renders through the `reason` template, or as nothing when there is no reason. */
+    internal fun renderMessage(key: String, vararg placeholders: Pair<String, String?>): Component {
         val template = messages.getString(key) ?: key
         val prefix = messages.getString("prefix") ?: ""
         val resolvers = TagResolver.builder().resolver(Placeholder.parsed("prefix", prefix))
+        var reason: Component = Component.empty()
         for ((name, value) in placeholders) {
-            resolvers.resolver(Placeholder.unparsed(name, value))
+            if (name == "reason") {
+                if (value != null) reason = renderMessage("reason", "text" to value)
+            } else {
+                resolvers.resolver(Placeholder.unparsed(name, value ?: ""))
+            }
         }
+        resolvers.resolver(Placeholder.component("reason", reason))
         return MINI_MESSAGE.deserialize(template, resolvers.build())
     }
 
-    private fun sendMessage(sender: CommandSender, key: String, vararg placeholders: Pair<String, String>) {
+    private fun sendMessage(sender: CommandSender, key: String, vararg placeholders: Pair<String, String?>) {
         sender.sendMessage(renderMessage(key, *placeholders))
     }
 }

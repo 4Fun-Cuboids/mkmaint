@@ -37,6 +37,18 @@ class MkMaintPluginTest {
     }
 
     @Test
+    fun forceArgsSplitTimeAndReason() {
+        assertEquals(now.plusMinutes(30) to null, parseForceArgs("30m", now))
+        assertEquals(now.plusMinutes(30) to "nowa wersja", parseForceArgs("30m  nowa wersja", now))
+        assertEquals(now.withHour(4).withMinute(0).withSecond(0) to "backup", parseForceArgs("04:00 backup", now))
+        assertEquals(
+            now.withDayOfMonth(24).withHour(4).withMinute(0).withSecond(0) to "święta",
+            parseForceArgs("24.12 04:00 święta", now),
+        )
+        assertNull(parseForceArgs("wkrótce 30m", now))
+    }
+
+    @Test
     fun softWindowMayWrapPastMidnight() {
         val night = RestartWindow(LocalTime.of(2, 0), LocalTime.of(6, 0))
         assertTrue(LocalTime.of(2, 0) in night)
@@ -85,7 +97,8 @@ class MkMaintPluginTest {
         }
 
         assertEquals("Restart | MkMaint v1.0.0", render("help-header", "version" to "1.0.0"))
-        assertEquals("Restart | Restart serwera za 5 min.", render("countdown", "time" to "5 min"))
+        assertEquals("Restart | Restart serwera za 5 min.", render("countdown", "time" to "5 min", "reason" to ""))
+        assertEquals(" (aktualizacja)", render("reason", "text" to "aktualizacja"))
         assertTrue(render("help-force").contains("/mkmaint force <czas>"))
     }
 }
